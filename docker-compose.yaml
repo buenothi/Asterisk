@@ -1,12 +1,14 @@
-# "Me ligue" com Asterisk sozinho: tronco SIP de operadora + softphones.
-# Sem 3CX. O n8n fala com a ARI pela rede interna: http://asterisk:8088/ari
+# "Me ligue" com Asterisk. Dois modos (MODE no .env):
+#  operadora: Asterisk sozinho, tronco SIP de operadora + softphones.
+#  ramal:     Asterisk é um ramal de outra central (FreePBX, 3CX, PABX em nuvem).
+# O n8n fala com a ARI pela rede interna: http://asterisk:8088/ari
 # Pasta no Mac: Docker - Stacks/Asterisk (stack própria, igual Chatwoot e CloudFlareTunnel).
 # Suba a stack docker-n8n antes: a rede docker-n8n_private-bridge é dela.
 name: asterisk
 
 services:
   asterisk:
-    image: ${ASTERISK_IMAGE:-performa/asterisk-discador:2.0}
+    image: ${ASTERISK_IMAGE:-performa/asterisk-discador:2.1}
     build: .
     container_name: asterisk
     restart: unless-stopped
@@ -16,19 +18,25 @@ services:
         max-size: "10m"
         max-file: "3"
     environment:
+      MODE: ${MODE:-operadora}
+      PBX_HOST: ${PBX_HOST:-}
+      PBX_PORT: ${PBX_PORT:-5060}
+      PBX_EXT: ${PBX_EXT:-}
+      PBX_AUTH_USER: ${PBX_AUTH_USER:-}
+      PBX_PASSWORD: ${PBX_PASSWORD:-}
       SIP_PUBLIC_ADDRESS: ${SIP_PUBLIC_ADDRESS:-sip.performacloud.com.br}
-      SIP_PORT: ${SIP_PORT:-5080}
+      SIP_PORT: ${SIP_PORT:-5060}
       LOCAL_NET: ${LOCAL_NET:-172.16.0.0/12}
       TRUNK_NAME: ${TRUNK_NAME:-operadora}
-      TRUNK_HOST: ${TRUNK_HOST}
+      TRUNK_HOST: ${TRUNK_HOST:-}
       TRUNK_PORT: ${TRUNK_PORT:-5060}
-      TRUNK_USER: ${TRUNK_USER}
-      TRUNK_PASSWORD: ${TRUNK_PASSWORD}
+      TRUNK_USER: ${TRUNK_USER:-}
+      TRUNK_PASSWORD: ${TRUNK_PASSWORD:-}
       TRUNK_REGISTER: ${TRUNK_REGISTER:-yes}
-      TRUNK_CALLERID: ${TRUNK_CALLERID}
+      TRUNK_CALLERID: ${TRUNK_CALLERID:-}
       TRUNK_CALLERID_NAME: ${TRUNK_CALLERID_NAME:-Performa}
       DIAL_PREFIX: ${DIAL_PREFIX:-}
-      AGENTS: ${AGENTS}
+      AGENTS: ${AGENTS:-}
       ARI_USER: ${ARI_USER:-n8n}
       ARI_PASSWORD: ${ARI_PASSWORD}
       RTP_START: ${RTP_START:-10000}
@@ -36,23 +44,14 @@ services:
       DIAL_TIMEOUT: ${DIAL_TIMEOUT:-45}
       IP_WATCH_INTERVAL: ${IP_WATCH_INTERVAL:-300}
     ports:
-      # SIP e voz (UDP). Não passam pelo Cloudflare Tunnel: precisam de NAT no roteador.
-      - "${SIP_PORT:-5080}:${SIP_PORT:-5080}/udp"
+      # SIP e voz (UDP). Não passam pelo Cloudflare Tunnel.
+      # Modo operadora: precisam de NAT no roteador. Modo ramal com a central na
+      # mesma rede: só a central (ex. VM do FreePBX) precisa alcançar estas portas.
+      - "${SIP_PORT:-5060}:${SIP_PORT:-5060}/udp"
       - "${RTP_START:-10000}-${RTP_END:-10050}:${RTP_START:-10000}-${RTP_END:-10050}/udp"
       # A ARI (8088) NÃO é publicada: só o n8n, pela rede interna, acessa.
     networks:
       - private-bridge
-
-  # Mantém sip-performa.duckdns.org com o IP público atual (a cada 5 min).
-  # Cadeia: sip.performacloud.com.br (CNAME, nuvem cinza) -> sip-performa.duckdns.org -> IP público.
-  duckdns:
-    image: lscr.io/linuxserver/duckdns:latest
-    container_name: duckdns
-    restart: unless-stopped
-    environment:
-      SUBDOMAINS: ${DUCKDNS_SUBDOMAINS:-sip-performa}
-      TOKEN: ${DUCKDNS_TOKEN}
-      TZ: America/Sao_Paulo
 
 networks:
   private-bridge:

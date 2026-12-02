@@ -1,5 +1,6 @@
 ; ===== Transporte: por onde o Asterisk fala SIP =====
 ; SIP_PUBLIC_ADDRESS pode ser IP ou nome (ex.: sip.performacloud.com.br).
+; No modo ramal com a central na mesma rede: IP do host Docker na LAN.
 ; O nome é resolvido quando o Asterisk inicia; o entrypoint reinicia o
 ; Asterisk sozinho se o IP público mudar (IP_WATCH_INTERVAL).
 [transport-udp]
@@ -10,11 +11,12 @@ external_media_address=${SIP_PUBLIC_ADDRESS}
 external_signaling_address=${SIP_PUBLIC_ADDRESS}
 ${LOCAL_NET_LINES}
 
-; ===== Tronco da operadora SIP =====
+; ===== Tronco: operadora SIP (MODE=operadora) ou central/PBX (MODE=ramal) =====
+; No modo ramal, TRUNK_NAME=pbx e TRUNK_USER é o número do ramal na central.
 [${TRUNK_NAME}-auth]
 type=auth
 auth_type=userpass
-username=${TRUNK_USER}
+username=${TRUNK_AUTH_USER}
 password=${TRUNK_PASSWORD}
 
 [${TRUNK_NAME}]
@@ -25,7 +27,7 @@ qualify_frequency=60
 [${TRUNK_NAME}]
 type=endpoint
 transport=transport-udp
-context=from-trunk
+context=${TRUNK_CONTEXT}
 disallow=all
 allow=${CODECS}
 outbound_auth=${TRUNK_NAME}-auth

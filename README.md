@@ -1,4 +1,81 @@
-# "Me ligue" só com Asterisk (sem 3CX)
+# "Me ligue" com Asterisk (modo ramal ou modo operadora)
+
+O mesmo template serve para qualquer cliente. Escolha no `.env`:
+
+| `MODE` | Quem tem a linha externa | Onde ficam os atendentes | Quando usar |
+|---|---|---|---|
+| `ramal` | a central (FreePBX, 3CX, PABX em nuvem da operadora) | ramais da central | **Padrão.** Já existe central (a da Performa ou a do cliente) |
+| `operadora` | o próprio Asterisk (tronco SIP direto) | softphones registrados no Asterisk (`AGENTS`) | cliente sem central nenhuma |
+
+Imagem nova: `performa/asterisk-discador:2.1` (rode `docker compose build`). O modo `operadora` continua igual ao 2.0.
+
+## Modo ramal (FreePBX)
+
+```
+Cliente no WhatsApp: "me liga?" → tool solicitar_ligacao (n8n)
+1. n8n ──ARI──► Asterisk (ramal 2099 do FreePBX)
+2. Asterisk ──► FreePBX ──► ramal do atendente (2001) toca
+3. Atendente atende → bip
+4. Asterisk ──► FreePBX ──rota de saída/tronco da operadora──► celular do cliente
+5. Cliente atende → as duas pontas se falam
+```
+
+Testado aqui com dois Asterisk 20.6 (um fazendo papel de FreePBX): o ramal registra (`Registered`), a ARI vê a central `online`, o POST da ARI fez a central receber a chamada para o atendente 2001 e, depois, para o número do cliente, as duas autenticadas como ramal 2099. Ligar para o 2099 a partir da central cai no eco. Falta o teste no seu FreePBX de verdade.
+
+### 1. No FreePBX
+
+1. **Applications → Extensions → Add Extension → Add New SIP [chan_pjsip] Extension**
+   - User Extension: `2099` · Display Name: `Me ligue` (é o que aparece no telefone do atendente)
+   - Outbound CID: o seu número (DID), no formato que o tronco pede (é a bina que o cliente vê)
+   - Secret: uma senha forte (vai em `PBX_PASSWORD`)
+   - Submit e **Apply Config** (botão vermelho).
+2. **Connectivity → Outbound Routes**: confira que existe rota para o tronco da operadora cujo *Dial Pattern* aceita o número como o n8n manda (DDD + número, 10 ou 11 dígitos). Se a rota pedir prefixo (ex. `0`), use `DIAL_PREFIX=0` no `.env`. Se a rota tiver *Route Password* ou restrição por ramal, libere o 2099.
+3. **Connectivity → Firewall → Networks**: adicione o IP do Mac como **Trusted**. Sem isso o firewall/fail2ban do FreePBX pode bloquear o Asterisk depois de alguma falha de senha.
+4. Porta SIP do PJSIP: **Settings → Asterisk SIP Settings → SIP Settings [chan_pjsip]** (normalmente 5060). Vai em `PBX_PORT`.
+5. A VM do FreePBX precisa de IP próprio na rede (placa de rede em modo **bridge**), para o Mac e a VM se enxergarem.
+
+### 2. No `.env` do Asterisk
+
+```
+MODE=ramal
+ARI_PASSWORD=...
+SIP_PUBLIC_ADDRESS=192.168.15.20   # IP do Mac na rede (reserve no DHCP do roteador)
+SIP_PORT=5080
+PBX_HOST=192.168.15.30             # IP da VM do FreePBX
+PBX_EXT=2099
+PBX_PASSWORD=...                   # o Secret do passo 1
+```
+
+Sem `COMPOSE_PROFILES=ddns`, o DuckDNS não sobe (não precisa neste modo). Para 3CX: `PBX_EXT` = ramal, `PBX_AUTH_USER` = "ID de autenticação" do 3CX.
+
+```
+docker compose build && docker compose up -d
+docker logs asterisk | head        # "Configs geradas (modo ramal): ramal 2099 na central ..."
+docker exec asterisk asterisk -rx "pjsip show registrations"   # pbx-reg ... Registered
+```
+
+**Teste de áudio:** de um ramal do FreePBX, disque `2099`. Você ouve um bip e a própria voz (eco).
+
+**Roteador:** neste modo o Mac não precisa receber SIP da internet. O NAT da 5080 e da 10000-10050 para o Mac pode ser removido; quem precisa falar com a operadora agora é a VM do FreePBX.
+
+### 3. No n8n (sub-workflow `solicitar_ligacao`)
+
+Credencial igual: **Basic Auth**, usuário `n8n`, senha = `ARI_PASSWORD`.
+
+**1) A central está acessível?** GET `http://asterisk:8088/ari/endpoints/PJSIP/pbx` → `"state":"online"`. Se `offline`, a tool responde "atendente indisponível agora". (Aqui não dá para ver se o *atendente* está logado no FreePBX; se ninguém atender em `timeout` segundos, nada acontece.)
+
+**2) Disparar:** POST `http://asterisk:8088/ari/channels` com os query parameters:
+- `endpoint` = `PJSIP/2001@pbx` (ramal do atendente no FreePBX; pode ser um **grupo de toque** ou **fila** do FreePBX, aí tocam vários)
+- `context` = `discador`
+- `extension` = número do cliente, DDD + número (`{{ $json.number.replace(/\D/g,'').replace(/^55/,'') }}`)
+- `priority` = `1`
+- `timeout` = `30`
+
+O FreePBX troca a identificação: o telefone do atendente mostra "Me ligue" (nome do ramal 2099), não o número do cliente. O número ele vê na conversa do Chatwoot.
+
+---
+
+# Modo operadora (Asterisk sozinho, sem central)
 
 ## Como a ligação acontece
 
@@ -48,15 +125,15 @@ A stack `docker-n8n` precisa estar no ar antes, porque a rede `docker-n8n_privat
 ## Pré-requisitos fora do Docker
 
 1. **Operadora SIP** brasileira com conta SIP (servidor, usuário, senha), **DID** e pré-pago. Anote se ela pede registro (`TRUNK_REGISTER=yes`) e em que formato quer o número discado (só DDD+número, ou com `0`/código de operadora → `DIAL_PREFIX`).
-2. **DNS**: `sip.performacloud.com.br` tipo A, **DNS only (nuvem cinza)**, apontando para o seu IP público. Como o IP é dinâmico, rode um atualizador de DDNS da Cloudflare (ex.: container `favonia/cloudflare-ddns` com um token de API só de "Edit DNS" da zona). O túnel do Cloudflare **não** leva UDP.
+2. **DNS**: `sip.performacloud.com.br` CNAME → `sip-performa.duckdns.org`, **DNS only (nuvem cinza)**. O serviço `duckdns` desta stack mantém o `sip-performa` com o IP público atual. O túnel do Cloudflare **não** leva UDP.
 3. **Roteador (NAT)**: UDP `5060` (ou o `SIP_PORT` escolhido) e UDP `10000-10050` para o IP do Mac.
 4. **Softphone** do atendente (Zoiper, Linphone, MicroSIP): servidor `sip.performacloud.com.br:5060`, usuário `1001`, senha do `AGENTS`, transporte UDP. Teste discando **600** (eco: você ouve a própria voz = áudio ok nos dois sentidos).
 
 ## Subir
 
 ```
-cp .env.example .env    # preencha
-docker compose build    # gera performa/asterisk-discador:2.0
+cp .env.example .env    # MODE=operadora, COMPOSE_PROFILES=ddns e o bloco da operadora
+docker compose build    # gera performa/asterisk-discador:2.1
 docker compose up -d
 docker logs asterisk | head      # "Configs geradas: tronco ..., 1 ramal(is) ..."
 docker exec asterisk asterisk -rx "pjsip show registrations"   # operadora: Registered
@@ -97,6 +174,8 @@ Atendente sem softphone: `endpoint` = `PJSIP/<celular do atendente>@operadora` t
 - A ARI (8088) não é publicada; só containers da rede `docker-n8n_private-bridge` alcançam.
 
 ## Se der problema
+
+- **Roteador Vivo de fibra**: ele não repassa a UDP 5060 (reservada à linha fixa dele). Use `SIP_PORT=5080` e o NAT 5080→5080; no softphone, `sip.performacloud.com.br:5080`.
 
 - **Operadora não registra**: confira usuário/servidor e se ela exige registro; `docker exec asterisk asterisk -rx "pjsip set logger on"` mostra o SIP no log.
 - **Áudio mudo num sentido**: quase sempre NAT/RTP. Confira o NAT 10000-10050/udp e se `sip.performacloud.com.br` resolve para o IP público atual. Teste o softphone no 4G (fora da sua rede); se no 4G funciona e no Wi-Fi de casa não, o roteador não faz "hairpin NAT".
